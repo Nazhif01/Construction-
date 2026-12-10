@@ -1,11 +1,15 @@
 # Kamera Konstruksi (Android 11+)
 
-Buka app -> langsung masuk kamera bawaan HP (semua fitur kamera asli, termasuk watermark Xiaomi).
-Ambil foto/video sebanyak yang dibutuhkan, lalu kembali ke app ->
-app mendeteksi foto/video baru -> pilih album -> (1x konfirmasi sistem "Izinkan") ->
-file dipindah ke Pictures/Konstruksi/<album>/ (foto) atau Movies/Konstruksi/<album>/ (video).
+Buka aplikasi untuk langsung masuk ke kamera bawaan HP. Semua fitur kamera asli tetap tersedia, termasuk watermark Xiaomi.
 
-## Cara dapat APK (tanpa Android Studio)
-1. Upload semua isi folder ini ke repo GitHub (termasuk folder .github).
-2. Tab Actions -> "Build APK" jalan otomatis (+/- 5 menit).
-3. Download artifact "KameraKonstruksi-APK" -> ekstrak -> app-debug.apk -> install di HP.
+Ambil foto/video. Saat ada media baru, Kamera Konstruksi akan menampilkan notifikasi. Ketuk notifikasi untuk memilih album tujuan. Setelah menyetujui dialog sistem, file dipindahkan ke:
+- Foto: Pictures/Konstruksi/<album>/
+- Video: Movies/Konstruksi/<album>/
+
+## Build APK melalui GitHub Actions
+1. Buka tab Actions pada repository.
+2. Tunggu workflow "Build APK" selesai.
+3. Unduh artifact "KameraKonstruksi-APK".
+4. Ekstrak ZIP dan instal app-debug.apk di HP.
+
+Minimum Android 11 (API 30).

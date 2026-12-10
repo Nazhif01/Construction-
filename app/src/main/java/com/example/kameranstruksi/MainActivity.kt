@@ -2,6 +2,8 @@ package com.example.kameranstruksi
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -39,17 +41,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun requiredPerms(): Array<String> =
+private fun mediaPerms(): Array<String> =
     if (Build.VERSION.SDK_INT >= 33)
         arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
     else
         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 
+private fun allPerms(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 33) mediaPerms() + Manifest.permission.POST_NOTIFICATIONS
+    else mediaPerms()
+
 @Composable
 fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
     val context = LocalContext.current
     val store = remember { AlbumStore(context) }
-    val perms = remember { requiredPerms() }
+    val perms = remember { mediaPerms() }
+    val requestPerms = remember { allPerms() }
 
     var albums by remember { mutableStateOf(store.getAlbums()) }
     var pending by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
@@ -64,8 +71,17 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
 
     fun nowSec() = System.currentTimeMillis() / 1000
 
+    fun stopWatching() {
+        context.stopService(Intent(context, WatchService::class.java))
+        context.getSystemService(NotificationManager::class.java).cancel(WatchService.NOTIF_NEW)
+    }
+
     fun openCamera() {
         if (store.getSince() == 0L) store.setSince(nowSec() - 5)
+        try {
+            ContextCompat.startForegroundService(context, Intent(context, WatchService::class.java))
+        } catch (_: Exception) {
+        }
         try {
             context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
         } catch (e: Exception) {
@@ -87,6 +103,7 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
             store.setSince(nowSec())
             status = "$n file dipindah ke album: $album"
             pending = emptyList()
+            stopWatching()
         } else {
             status = "Dibatalkan. File belum dipindah."
         }
@@ -107,7 +124,7 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
     }
 
     // Minta izin saat pertama kali
-    LaunchedEffect(Unit) { if (!permOk) permLauncher.launch(perms) }
+    LaunchedEffect(Unit) { if (!permOk) permLauncher.launch(requestPerms) }
 
     // Langsung buka kamera bawaan saat app dibuka
     LaunchedEffect(permOk) {
@@ -135,7 +152,7 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
         if (!permOk) {
             Text("Butuh izin akses foto & video untuk merapikan hasil kamera.")
             Spacer(Modifier.height(16.dp))
-            Button(onClick = { permLauncher.launch(perms) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+            Button(onClick = { permLauncher.launch(requestPerms) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Text("Beri izin")
             }
         } else {
@@ -185,6 +202,7 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
                 TextButton(onClick = {
                     store.setSince(nowSec())
                     pending = emptyList()
+                    stopWatching()
                     status = "Dilewati. File tetap di folder kamera."
                 }) { Text("Lewati") }
             }
