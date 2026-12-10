@@ -26,6 +26,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
+private const val MODE_NATIVE = "native"
+private const val MODE_IN_APP = "in_app"
+
 class MainActivity : ComponentActivity() {
     private var resumeTick by mutableIntStateOf(0)
 
@@ -55,6 +58,7 @@ private fun allPerms(): Array<String> =
 fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
     val context = LocalContext.current
     val store = remember { AlbumStore(context) }
+    val settings = remember { context.getSharedPreferences("camera_settings", Context.MODE_PRIVATE) }
     val perms = remember { mediaPerms() }
     val requestPerms = remember { allPerms() }
 
@@ -63,6 +67,11 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
     var chosen by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var autoDone by rememberSaveable { mutableStateOf(false) }
+    var cameraMode by rememberSaveable {
+        mutableStateOf(settings.getString("camera_mode", MODE_NATIVE) ?: MODE_NATIVE)
+    }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var internalCamera by rememberSaveable { mutableStateOf(false) }
 
     fun hasPerms() = perms.all {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -76,7 +85,7 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
         context.getSystemService(NotificationManager::class.java).cancel(WatchService.NOTIF_NEW)
     }
 
-    fun openCamera() {
+    fun openNativeCamera() {
         if (store.getSince() == 0L) store.setSince(nowSec() - 5)
         try {
             ContextCompat.startForegroundService(context, Intent(context, WatchService::class.java))
@@ -84,8 +93,17 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
         }
         try {
             context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             status = "Tidak bisa membuka kamera bawaan."
+        }
+    }
+
+    fun openSelectedCamera() {
+        showSettings = false
+        if (cameraMode == MODE_IN_APP) {
+            internalCamera = true
+        } else {
+            openNativeCamera()
         }
     }
 
@@ -103,7 +121,7 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
             store.setSince(nowSec())
             status = "$n file dipindah ke album: $album"
             pending = emptyList()
-            stopWatching()
+            if (!internalCamera) stopWatching()
         } else {
             status = "Dibatalkan. File belum dipindah."
         }
@@ -123,47 +141,102 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
         }
     }
 
-    // Minta izin saat pertama kali
     LaunchedEffect(Unit) { if (!permOk) permLauncher.launch(requestPerms) }
 
-    // Langsung buka kamera bawaan saat app dibuka
     LaunchedEffect(permOk) {
         if (permOk && autoLaunch && !autoDone) {
             autoDone = true
-            openCamera()
+            openSelectedCamera()
         }
     }
 
-    // Setiap kembali ke app: cek foto/video baru
-    LaunchedEffect(resumeTick, permOk) {
-        if (permOk) {
+    LaunchedEffect(resumeTick, permOk, cameraMode, internalCamera) {
+        if (permOk && cameraMode == MODE_NATIVE && !internalCamera) {
             val since = store.getSince()
             if (since > 0L) pending = MediaSaver.queryNew(context, since)
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("Kamera Konstruksi", style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(32.dp))
-        if (!permOk) {
-            Text("Butuh izin akses foto & video untuk merapikan hasil kamera.")
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = { permLauncher.launch(requestPerms) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Beri izin")
+    if (internalCamera) {
+        CameraXScreen(
+            onCaptured = { item -> pending = listOf(item) },
+            onExit = { internalCamera = false }
+        )
+    } else {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Kamera Konstruksi", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (cameraMode == MODE_NATIVE) "Mode: Kamera Bawaan HP" else "Mode: Kamera Dalam Aplikasi",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(28.dp))
+            if (!permOk) {
+                Text("Butuh izin akses foto & video untuk merapikan hasil kamera.")
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = { permLauncher.launch(requestPerms) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                    Text("Beri izin")
+                }
+            } else {
+                Button(onClick = { openSelectedCamera() }, modifier = Modifier.fillMaxWidth().height(64.dp)) {
+                    Text(if (cameraMode == MODE_NATIVE) "📷  Buka kamera bawaan" else "📷  Buka kamera aplikasi")
+                }
             }
-        } else {
-            Button(onClick = { openCamera() }, modifier = Modifier.fillMaxWidth().height(64.dp)) {
-                Text("📷  Buka kamera")
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { showSettings = true },
+                modifier = Modifier.fillMaxWidth().height(54.dp)
+            ) { Text("⚙  Pengaturan kamera") }
+            if (status.isNotEmpty()) {
+                Spacer(Modifier.height(24.dp))
+                Text(status)
             }
         }
-        if (status.isNotEmpty()) {
-            Spacer(Modifier.height(24.dp))
-            Text(status)
-        }
+    }
+
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("Pengaturan kamera") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Pilih mode kamera yang ingin digunakan.")
+                    OutlinedButton(
+                        onClick = {
+                            cameraMode = MODE_NATIVE
+                            settings.edit().putString("camera_mode", MODE_NATIVE).apply()
+                            showSettings = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text((if (cameraMode == MODE_NATIVE) "✓  " else "") + "Kamera Bawaan HP")
+                    }
+                    Text(
+                        "Menggunakan aplikasi kamera Xiaomi dan fitur bawaannya, termasuk watermark.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            cameraMode = MODE_IN_APP
+                            settings.edit().putString("camera_mode", MODE_IN_APP).apply()
+                            showSettings = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text((if (cameraMode == MODE_IN_APP) "✓  " else "") + "Kamera Dalam Aplikasi")
+                    }
+                    Text(
+                        "Menggunakan kamera langsung di Kamera Konstruksi. Album tujuan muncul setelah setiap pengambilan.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Tutup") } }
+        )
     }
 
     if (pending.isNotEmpty()) {
@@ -200,9 +273,11 @@ fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = {
-                    store.setSince(nowSec())
+                    if (!internalCamera) {
+                        store.setSince(nowSec())
+                        stopWatching()
+                    }
                     pending = emptyList()
-                    stopWatching()
                     status = "Dilewati. File tetap di folder kamera."
                 }) { Text("Lewati") }
             }
