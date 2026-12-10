@@ -1,11 +1,20 @@
 package com.example.kameranstruksi
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -13,55 +22,107 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
-import java.io.File
+import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
+    private var resumeTick by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { CameraDocApp() } }
+        val autoLaunch = savedInstanceState == null
+        setContent { MaterialTheme { CameraDocApp(resumeTick, autoLaunch) } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick++
     }
 }
 
+private fun requiredPerms(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 33)
+        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+    else
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+
 @Composable
-fun CameraDocApp() {
+fun CameraDocApp(resumeTick: Int, autoLaunch: Boolean) {
     val context = LocalContext.current
     val store = remember { AlbumStore(context) }
+    val perms = remember { requiredPerms() }
+
     var albums by remember { mutableStateOf(store.getAlbums()) }
+    var pending by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var chosen by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("") }
+    var autoDone by rememberSaveable { mutableStateOf(false) }
 
-    var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingIsVideo by rememberSaveable { mutableStateOf(false) }
-    var showPicker by rememberSaveable { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Siap. Tekan Foto atau Video.") }
+    fun hasPerms() = perms.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+    var permOk by remember { mutableStateOf(hasPerms()) }
 
-    fun onCaptureResult(ok: Boolean) {
-        if (ok) showPicker = true
-        else { pendingPath?.let { File(it).delete() }; pendingPath = null }
+    fun nowSec() = System.currentTimeMillis() / 1000
+
+    fun openCamera() {
+        if (store.getSince() == 0L) store.setSince(nowSec() - 5)
+        try {
+            context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+        } catch (e: Exception) {
+            status = "Tidak bisa membuka kamera bawaan."
+        }
     }
 
-    val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { onCaptureResult(it) }
-    val videoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { onCaptureResult(it) }
-
-    fun launchCamera(isVideo: Boolean) {
-        val tmp = File(context.cacheDir, "tmp/${System.currentTimeMillis()}" + if (isVideo) ".mp4" else ".jpg")
-        tmp.parentFile?.mkdirs()
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmp)
-        pendingPath = tmp.absolutePath
-        pendingIsVideo = isVideo
-        if (isVideo) videoLauncher.launch(uri) else photoLauncher.launch(uri)
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permOk = hasPerms()
     }
 
-    fun saveTo(album: String) {
-        val path = pendingPath ?: return
+    val writeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val album = chosen
+        if (result.resultCode == Activity.RESULT_OK && album != null) {
+            val n = MediaSaver.move(context, pending, album)
+            store.addAlbum(album)
+            store.setLast(album)
+            albums = store.getAlbums()
+            store.setSince(nowSec())
+            status = "$n file dipindah ke album: $album"
+            pending = emptyList()
+        } else {
+            status = "Dibatalkan. File belum dipindah."
+        }
+        chosen = null
+    }
+
+    fun requestMove(album: String) {
         val clean = MediaSaver.sanitize(album)
-        if (clean.isEmpty()) return
-        store.addAlbum(clean)
-        store.setLast(clean)
-        albums = store.getAlbums()
-        val result = MediaSaver.save(context, File(path), clean, pendingIsVideo)
-        status = if (result != null) "Tersimpan di album: $clean" else "Gagal menyimpan."
-        pendingPath = null
-        showPicker = false
+        if (clean.isEmpty() || pending.isEmpty()) return
+        chosen = clean
+        try {
+            val sender = MediaStore.createWriteRequest(context.contentResolver, pending.map { it.uri }).intentSender
+            writeLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        } catch (e: Exception) {
+            status = "Gagal: ${e.message}"
+            chosen = null
+        }
+    }
+
+    // Minta izin saat pertama kali
+    LaunchedEffect(Unit) { if (!permOk) permLauncher.launch(perms) }
+
+    // Langsung buka kamera bawaan saat app dibuka
+    LaunchedEffect(permOk) {
+        if (permOk && autoLaunch && !autoDone) {
+            autoDone = true
+            openCamera()
+        }
+    }
+
+    // Setiap kembali ke app: cek foto/video baru
+    LaunchedEffect(resumeTick, permOk) {
+        if (permOk) {
+            val since = store.getSince()
+            if (since > 0L) pending = MediaSaver.queryNew(context, since)
+        }
     }
 
     Column(
@@ -71,24 +132,41 @@ fun CameraDocApp() {
     ) {
         Text("Kamera Konstruksi", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(32.dp))
-        Button(onClick = { launchCamera(false) }, modifier = Modifier.fillMaxWidth().height(64.dp)) { Text("📷  Foto") }
-        Spacer(Modifier.height(16.dp))
-        Button(onClick = { launchCamera(true) }, modifier = Modifier.fillMaxWidth().height(64.dp)) { Text("🎥  Video") }
-        Spacer(Modifier.height(32.dp))
-        Text(status)
+        if (!permOk) {
+            Text("Butuh izin akses foto & video untuk merapikan hasil kamera.")
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = { permLauncher.launch(perms) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Beri izin")
+            }
+        } else {
+            Button(onClick = { openCamera() }, modifier = Modifier.fillMaxWidth().height(64.dp)) {
+                Text("📷  Buka kamera")
+            }
+        }
+        if (status.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            Text(status)
+        }
     }
 
-    if (showPicker) {
+    if (pending.isNotEmpty()) {
         var newAlbum by remember { mutableStateOf("") }
         val last = store.getLast()
+        val photos = pending.count { !it.isVideo }
+        val videos = pending.count { it.isVideo }
         AlertDialog(
-            onDismissRequest = { /* sengaja tidak bisa ditutup sembarangan */ },
-            title = { Text(if (pendingIsVideo) "Simpan video ke mana?" else "Simpan foto ke mana?") },
+            onDismissRequest = { },
+            title = { Text("Simpan $photos foto, $videos video ke mana?") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     albums.forEach { name ->
                         val label = if (name == last) "$name  (terakhir)" else name
-                        OutlinedButton(onClick = { saveTo(name) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                        OutlinedButton(onClick = { requestMove(name) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(label)
+                        }
                     }
                     HorizontalDivider()
                     OutlinedTextField(
@@ -96,7 +174,7 @@ fun CameraDocApp() {
                         label = { Text("Album baru") }, singleLine = true
                     )
                     Button(
-                        onClick = { saveTo(newAlbum) },
+                        onClick = { requestMove(newAlbum) },
                         enabled = newAlbum.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Buat & simpan") }
@@ -105,9 +183,10 @@ fun CameraDocApp() {
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = {
-                    pendingPath?.let { File(it).delete() }
-                    pendingPath = null; showPicker = false; status = "Dibuang."
-                }) { Text("Buang") }
+                    store.setSince(nowSec())
+                    pending = emptyList()
+                    status = "Dilewati. File tetap di folder kamera."
+                }) { Text("Lewati") }
             }
         )
     }
