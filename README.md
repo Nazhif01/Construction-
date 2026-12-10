@@ -1,6 +1,6 @@
 # Kamera Konstruksi (Android 11+)
 
-Buka aplikasi untuk langsung masuk ke kamera bawaan HP. Semua fitur kamera asli tetap tersedia, termasuk watermark Xiaomi.
+Buka aplikasi untuk memilih salah satu mode kamera:\n- Kamera bawaan HP: mempertahankan fitur kamera asli, termasuk watermark Xiaomi.\n- Kamera dalam aplikasi (CameraX): foto diberi timestamp permanen pada bagian kiri bawah, dengan format dd/MM/yyyy HH:mm:ss.
 
 Ambil foto/video. Saat ada media baru, Kamera Konstruksi akan menampilkan notifikasi. Ketuk notifikasi untuk memilih album tujuan. Setelah menyetujui dialog sistem, file dipindahkan ke:
 - Foto: Pictures/Konstruksi/<album>/
